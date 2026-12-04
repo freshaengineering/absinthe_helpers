@@ -23,8 +23,10 @@ defmodule AbsintheHelpers.Directives.Constraints do
   ## `@semanticNonNull`
 
   Marks a nullable field as one that is only null when an error occurred, as
-  proposed by the GraphQL Nullability Working Group. It only describes the
-  field: it changes nothing at execution.
+  proposed by the GraphQL Nullability Working Group.
+  `AbsintheHelpers.Middleware.SemanticNonNull` enforces that at execution, and a
+  schema that applies it to a position that is already non-null, or to a level
+  that is not a list position, does not compile.
 
   `levels` lists the semantically non-null positions: 0 is the field itself, 1
   the items of a list, and so on. It defaults to `[0]`.
@@ -84,6 +86,8 @@ defmodule AbsintheHelpers.Directives.Constraints do
 
     repeatable(false)
     on([:field_definition])
+
+    expand(&__MODULE__.expand_semantic_non_null/2)
   end
 
   def expand_constraints(args, node = %{type: type}) do
@@ -104,22 +108,57 @@ defmodule AbsintheHelpers.Directives.Constraints do
 
   defp handle_invalid_args(_, args) when map_size(args) == 0, do: :ok
 
-  defp handle_invalid_args(%{type: type, name: name, __reference__: reference}, invalid_args) do
+  defp handle_invalid_args(node = %{type: type, name: name}, invalid_args) do
     args = Map.keys(invalid_args)
-    location_line = get_in(reference, [:location, :line])
 
-    raise Absinthe.Schema.Error,
-      phase_errors: [
-        %Absinthe.Phase.Error{
-          phase: __MODULE__,
-          message:
-            "Invalid constraints for field/arg `#{name}` of type `#{inspect(type)}`: #{inspect(args)}",
-          locations: [%{line: location_line, column: 0}]
-        }
-      ]
+    raise_schema_error(
+      node,
+      "Invalid constraints for field/arg `#{name}` of type `#{inspect(type)}`: #{inspect(args)}"
+    )
   end
 
   defp update_node(args, node) do
     %{node | __private__: Keyword.put(node.__private__, :constraints, args)}
+  end
+
+  def expand_semantic_non_null(args, node = %{type: type}) do
+    levels = Map.get(args, :levels, [0])
+    Enum.each(levels, &check_semantic_non_null_level(node, type, &1))
+    %{node | __private__: Keyword.put(node.__private__, :semantic_non_null, levels)}
+  end
+
+  defp check_semantic_non_null_level(node = %{name: name}, type, level) do
+    case position_at_level(type, level) do
+      {:ok, %NonNull{}} ->
+        raise_schema_error(
+          node,
+          "`@semanticNonNull` level #{level} of field `#{name}` is already non-null"
+        )
+
+      {:ok, _} ->
+        :ok
+
+      :error ->
+        raise_schema_error(
+          node,
+          "`@semanticNonNull` level #{level} of field `#{name}` is not a position of `#{inspect(type)}`"
+        )
+    end
+  end
+
+  defp position_at_level(type, 0), do: {:ok, type}
+  defp position_at_level(%NonNull{of_type: of_type}, level), do: position_at_level(of_type, level)
+  defp position_at_level(%List{of_type: of_type}, level), do: position_at_level(of_type, level - 1)
+  defp position_at_level(_, _), do: :error
+
+  defp raise_schema_error(%{__reference__: reference}, message) do
+    raise Absinthe.Schema.Error,
+      phase_errors: [
+        %Absinthe.Phase.Error{
+          phase: __MODULE__,
+          message: message,
+          locations: [%{line: get_in(reference, [:location, :line]), column: 0}]
+        }
+      ]
   end
 end

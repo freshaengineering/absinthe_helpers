@@ -114,7 +114,7 @@ end
 
 ## Semantic non-null
 
-The `semanticNonNull` directive marks a nullable field as one that is only null when an error occurred, as proposed by the GraphQL Nullability Working Group. The field stays nullable, so an error nulls only that field instead of its parent, and clients that understand the directive (Relay, Apollo Kotlin, GraphQL Code Generator) can treat it as non-null. It changes nothing at execution.
+The `semanticNonNull` directive marks a nullable field as one that is only null when an error occurred, as proposed by the GraphQL Nullability Working Group. The field stays nullable, so an error nulls only that field instead of its parent, and clients that understand the directive (Relay, Apollo Kotlin, GraphQL Code Generator) can treat it as non-null.
 
 The definition is the one Relay and graphql-sock use:
 
@@ -149,12 +149,22 @@ field :tags, list_of(:string) do
 end
 ```
 
+4. Enforce it from your schema's `middleware/3`. A field that applies the directive and resolves to `nil` without an error then gets an `INTERNAL_SERVER_ERROR` error, "Cannot return null for semantically non-nullable field.", at its path, so its `null` always comes with an error. Only level 0, the field's own value, is enforced.
+
+```elixir
+def middleware(middleware, field, _object) do
+  AbsintheHelpers.Middleware.SemanticNonNull.add(middleware, field)
+end
+```
+
 The rendered SDL then reads:
 
 ```graphql
 order: Order @semanticNonNull
 tags: [String] @semanticNonNull(levels: [0, 1])
 ```
+
+A schema that applies the directive to a position that is already non-null, such as `non_null(:string)`, or to a level that is not a list position, does not compile.
 
 ---
 
