@@ -1,6 +1,11 @@
 defmodule AbsintheHelpers.Directives.Constraints do
   @moduledoc """
-  Defines a GraphQL directive for adding constraints to fields and arguments.
+  The prototype schema for the directives this library provides. A schema can
+  have only one prototype schema, so both directives live here.
+
+  ## `@constraints`
+
+  Adds constraints to fields and arguments.
 
   Supports:
   - `:min`, `:max`: For numbers and string lengths
@@ -14,6 +19,32 @@ defmodule AbsintheHelpers.Directives.Constraints do
       arg :tags, list_of(:string), directives: [constraints: [max_items: 5, max: 10]]
 
   Constraints are automatically enforced during query execution.
+
+  ## `@semanticNonNull`
+
+  Marks a nullable field as one that is only null when an error occurred, as
+  proposed by the GraphQL Nullability Working Group. It only describes the
+  field: it changes nothing at execution.
+
+  `levels` lists the semantically non-null positions: 0 is the field itself, 1
+  the items of a list, and so on. It defaults to `[0]`.
+
+  Example:
+      field :order, :order, directives: [:semantic_non_null]
+      field :tags, list_of(:string), directives: [semantic_non_null: [levels: [0, 1]]]
+
+  The definition is the one Relay and graphql-sock use,
+  `directive @semanticNonNull(levels: [Int] = [0]) on FIELD_DEFINITION`.
+  `levels` is optional, so `@semanticNonNull` with no arguments stays valid SDL
+  on Absinthe versions that leave argument defaults out of rendered SDL.
+
+  Rendered SDL only defines a directive the schema itself declares, so a schema
+  that applies it also declares it:
+
+      directive :semantic_non_null do
+        arg(:levels, list_of(:integer), default_value: [0])
+        on([:field_definition])
+      end
   """
 
   use Absinthe.Schema.Prototype
@@ -38,6 +69,21 @@ defmodule AbsintheHelpers.Directives.Constraints do
     arg(:regex, :string, description: "Pattern to match for a string")
 
     expand(&__MODULE__.expand_constraints/2)
+  end
+
+  directive :semantic_non_null do
+    description(
+      "Indicates that a position is semantically non-null: it is only null if there is a matching error in the `errors` array."
+    )
+
+    arg(:levels, list_of(:integer),
+      default_value: [0],
+      description:
+        "The list levels that are semantically non-null. 0 is the field itself, 1 is the items of a list, and so on."
+    )
+
+    repeatable(false)
+    on([:field_definition])
   end
 
   def expand_constraints(args, node = %{type: type}) do
