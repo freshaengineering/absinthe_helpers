@@ -22,7 +22,7 @@ on:
 jobs:
   dev-publish:
     name: Dev Publish
-    runs-on: runs-on,runner=4cpu-linux-x64
+    runs-on: runs-on/fleet=ubuntu24-4cpu/env=production
     permissions:
       contents: read
       # hex.pm exchanges the job's OIDC token for a short-lived token that can only
