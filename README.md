@@ -13,7 +13,7 @@ Add `absinthe_helpers` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:absinthe_helpers, "~> 0.1.0"}
+    {:absinthe_helpers, "~> 0.4"}
   ]
 end
 ```
@@ -112,6 +112,62 @@ end
 
 ---
 
+## Semantic non-null
+
+The `semanticNonNull` directive marks a nullable field as one that is only null when an error occurred, as proposed by the GraphQL Nullability Working Group. The field stays nullable, so an error nulls only that field instead of its parent, and clients that understand the directive (Relay, Apollo Kotlin, GraphQL Code Generator) can treat it as non-null.
+
+The definition is the one Relay and graphql-sock use:
+
+```graphql
+directive @semanticNonNull(levels: [Int] = [0]) on FIELD_DEFINITION
+```
+
+`levels` lists the semantically non-null positions: `0` is the field itself, `1` the items of a list, and so on.
+
+### How to use semantic non-null
+
+1. Use `AbsintheHelpers.Directives.Constraints` as the prototype schema. It holds both directives, because a schema has one prototype schema.
+
+2. Declare the directive in your schema, so the SDL Absinthe renders defines it as well as applying it:
+
+```elixir
+directive :semantic_non_null do
+  arg(:levels, list_of(:integer), default_value: [0])
+  on([:field_definition])
+end
+```
+
+3. Apply it to fields:
+
+```elixir
+field :order, :order, directives: [:semantic_non_null]
+
+field :tags, list_of(:string) do
+  directive(:semantic_non_null, levels: [0, 1])
+
+  resolve(&MyResolver.resolve/3)
+end
+```
+
+4. Enforce it from your schema's `middleware/3`. A field that applies the directive and resolves to `nil` without an error then gets an `INTERNAL_SERVER_ERROR` error, "Cannot return null for semantically non-nullable field.", at its path, so its `null` always comes with an error. Only level 0, the field's own value, is enforced.
+
+```elixir
+def middleware(middleware, field, _object) do
+  AbsintheHelpers.Middleware.SemanticNonNull.add(middleware, field)
+end
+```
+
+The rendered SDL then reads:
+
+```graphql
+order: Order @semanticNonNull
+tags: [String] @semanticNonNull(levels: [0, 1])
+```
+
+A schema that applies the directive to a position that is already non-null, such as `non_null(:string)`, or to a level that is not a list position, does not compile.
+
+---
+
 ## Transforms
 
 Transforms allow you to modify or coerce input values at runtime. You can apply these transformations to individual fields, lists, or arguments in your Absinthe schema.
@@ -154,7 +210,7 @@ end
 
 The package includes GraphQL specification compliant error formatting. When enabled, validation errors from constraints or transform failures are formatted consistently.
 
-For multiple related errors, they are grouped under a single error with BAD_USER_INPUT code:
+For multiple related errors, they are grouped under a single error with BAD_USER_INPUT code. Each field's `path` starts from the argument name and includes list indexes, and `reason` is the failure in SCREAMING_SNAKE_CASE:
 
 ```json
 {
@@ -167,7 +223,8 @@ For multiple related errors, they are grouped under a single error with BAD_USER
           "fields": [
             {
               "message": "min_not_met",
-              "path": ["description"],
+              "path": ["input", "description"],
+              "reason": "MIN_NOT_MET",
               "details": {
                 "min": 5
               },
@@ -181,7 +238,8 @@ For multiple related errors, they are grouped under a single error with BAD_USER
             },
             {
               "message": "max_exceeded",
-              "path": ["title"],
+              "path": ["input", "lineItems", 1, "quantity"],
+              "reason": "MAX_EXCEEDED",
               "details": {
                 "max": 10
               },
@@ -201,3 +259,11 @@ For multiple related errors, they are grouped under a single error with BAD_USER
   ]
 }
 ```
+
+`custom_error_code` is deprecated in favour of `reason` and will be removed in a later release.
+
+Without `ApplyErrorFormatting` in the pipeline, constraint and transform failures reach the client with `code`, `group_code` and `path` on the error itself and no `extensions`, which no GraphQL client expects. Add it whenever you add `ApplyConstraints` or `ApplyTransforms`.
+
+### Upgrading from 0.2
+
+0.3 changes the `path` of constraint and transform failures, formatted or not. In 0.2 it was only the name of the failing argument or input field, `["description"]`. It is now the path from the argument, with list indexes: `["service", "description"]`, `["service", "override_ids", 1]`. A top-level scalar argument keeps the path it had. Anything that finds a field by this `path`, such as a client form or a pipeline phase that rewrites these errors, has to match the full path.
