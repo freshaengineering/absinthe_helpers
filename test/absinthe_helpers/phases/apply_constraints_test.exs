@@ -63,10 +63,11 @@ defmodule AbsintheHelpers.Phases.ApplyConstraintsTest do
         end
       end
 
-      def run_query(query) do
+      def run_query(query, variables \\ %{}) do
         Absinthe.run(
           query,
           __MODULE__,
+          variables: variables,
           pipeline_modifier: &ApplyConstraints.add_to_pipeline/2
         )
       end
@@ -113,6 +114,44 @@ defmodule AbsintheHelpers.Phases.ApplyConstraintsTest do
 
       assert {:ok, %{errors: [%{code: :min_not_met, path: ["lines", 1, "quantity"]}]}} =
                TestSchema.run_query(query)
+    end
+
+    test "reports constraint failures of values given as variables at their paths" do
+      query = """
+      mutation($customerId: Int!, $service: ServiceInput!, $lines: [LineInput!]) {
+        create_booking(customer_id: $customerId, service: $service, lines: $lines)
+      }
+      """
+
+      variables = %{
+        "customerId" => 0,
+        "service" => %{
+          "cost" => "150.75",
+          "description" => "Valid description",
+          "overrideIds" => [6, 7, 8],
+          "locationIds" => [8, 9, 10],
+          "commissionIds" => []
+        },
+        "lines" => [%{"quantity" => 2}, %{"quantity" => 0}]
+      }
+
+      assert {:ok, %{errors: errors}} = TestSchema.run_query(query, variables)
+
+      assert Enum.map(errors, &{&1.code, &1.path}) == [
+               {:min_not_met, ["customer_id"]},
+               {:min_not_met, ["lines", 1, "quantity"]}
+             ]
+    end
+
+    test "reports constraint failures of a variable used as an item of a list" do
+      query = """
+      mutation($line: LineInput!) {
+        create_booking(customer_id: 1, #{@valid_service}, lines: [$line])
+      }
+      """
+
+      assert {:ok, %{errors: errors}} = TestSchema.run_query(query, %{"line" => %{"quantity" => 0}})
+      assert Enum.map(errors, &{&1.code, &1.path}) == [{:min_not_met, ["lines", 0, "quantity"]}]
     end
 
     test "formats errors in the GraphQL error standard's shape" do
